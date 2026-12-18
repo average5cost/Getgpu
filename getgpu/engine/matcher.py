@@ -51,7 +51,7 @@ def select_market_candidates(
 ) -> list[MarketMachine]:
     scored: list[tuple[int, int, float, int, MarketMachine]] = []
     for m in machines:
-        if m.gpu_idle_num < required_gpus:
+        if not m.can_create_new or m.gpu_idle_num < required_gpus:
             continue
         reg_prio = match_region_priority(m.region_sign, m.region_name, task.regions)
         if reg_prio is None:

@@ -13,9 +13,25 @@ from getgpu.adapters.base import (
     ProviderAdapter,
     RateLimitError,
 )
-from getgpu.engine.matcher import match_gpu_priority
 from getgpu.models import DEFAULT_PYTORCH_IMAGE, MarketMachine, OwnedInstance
 from getgpu.regions import DEFAULT_REGION_SIGNS, region_display_name, resolve_region_signs
+
+
+def _is_rentable_machine(item: dict[str, Any]) -> bool:
+    """Filter out AutoDL ghost machines (offline/maintenance, non-payg, or full binding slots)."""
+    if int(item.get("gpu_idle_num") or 0) <= 0:
+        return False
+    if item.get("payg") is False:
+        return False
+    if item.get("on_line") is not None and int(item["on_line"]) != 2:
+        return False
+    if int(item.get("health_status") or 0) != 0 or int(item.get("heart_status") or 0) != 0:
+        return False
+    max_inst = int(item.get("max_instance_num") or 0)
+    bind_inst = int(item.get("binding_instance_num") or 0)
+    if max_inst > 0 and bind_inst >= max_inst:
+        return False
+    return True
 
 
 def _normalize_price(raw_price: Any) -> float:
@@ -185,7 +201,7 @@ class AutoDLWebAdapter(ProviderAdapter):
             body = await self._post_any(
                 "region_gpu_type",
                 ["/api/v1/sub_user/machine/region/gpu_type", "/api/v1/machine/region/gpu_type"],
-                {"charge_type": "payg"},
+                {"region_sign_list": DEFAULT_REGION_SIGNS, "charge_type": "payg"},
             )
             stack: list[Any] = [body.get("data")]
             while stack:
@@ -217,6 +233,8 @@ class AutoDLWebAdapter(ProviderAdapter):
     async def resolve_gpu_type_names(self, patterns: list[str]) -> list[str]:
         if not patterns:
             return []
+        from getgpu.engine.matcher import match_gpu_priority
+
         _, gpu_types = await self._discover_catalog()
         return [g for g in gpu_types if match_gpu_priority(g, patterns) is not None]
 
@@ -233,47 +251,50 @@ class AutoDLWebAdapter(ProviderAdapter):
         known_regions, _ = await self._discover_catalog()
         target_regions = resolve_region_signs(regions, known_regions) if regions else known_regions
         target_gpus = list(gpu_names or [])
-        items: list[dict[str, Any]] = []
-        for page in range(1, max(1, max_pages) + 1):
+        machines: list[MarketMachine] = []
+        hard_limit = max(max_pages, 3) if target_gpus else max(1, max_pages)
+
+        for page in range(1, hard_limit + 1):
             payload = self._market_payload(target_regions, target_gpus, page_index=page, page_size=20)
             body = await self._post_any("market_list", paths, payload)
             data = body.get("data") or {}
             page_items = data.get("list") if isinstance(data, dict) else data
             if not isinstance(page_items, list) or not page_items:
                 break
-            items.extend(x for x in page_items if isinstance(x, dict))
+            for item in page_items:
+                if not isinstance(item, dict) or not _is_rentable_machine(item):
+                    continue
+                gpu_name = str(item.get("gpu_name") or item.get("gpu_type_name") or "")
+                price_raw = item.get("payg_price") if item.get("payg_price") is not None else item.get("price")
+                raw_mem = int(item.get("mem_per_gpu") or item.get("memory_per_gpu") or 0)
+                mem_gb = raw_mem // (1024**3) if raw_mem > 100000 else raw_mem
+                machines.append(
+                    MarketMachine(
+                        machine_id=str(item.get("machine_id") or item.get("uuid") or ""),
+                        machine_alias=str(item.get("machine_alias") or item.get("hostname") or ""),
+                        region_sign=str(item.get("region_sign") or ""),
+                        region_name=region_display_name(
+                            str(item.get("region_sign") or ""),
+                            str(item.get("region_name") or ""),
+                        ),
+                        gpu_name=gpu_name,
+                        gpu_idle_num=int(item.get("gpu_idle_num") or 0),
+                        gpu_total_num=int(item.get("gpu_number") or item.get("gpu_total_num") or 0),
+                        price_per_hour=_normalize_price(price_raw),
+                        cuda_version=str(item.get("highest_cuda_version") or item.get("cuda_v") or item.get("cuda_version") or ""),
+                        cpu_per_gpu=int(item.get("cpu_per_gpu") or 0),
+                        memory_gb_per_gpu=mem_gb,
+                        binding_instance_num=int(item.get("binding_instance_num") or 0),
+                        max_instance_num=int(item.get("max_instance_num") or 0),
+                        on_line=int(item.get("on_line") or 2),
+                        can_create_new=True,
+                        raw=item,
+                    )
+                )
             if len(page_items) < 20:
                 break
-
-        machines: list[MarketMachine] = []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            gpu_name = str(item.get("gpu_name") or item.get("gpu_type_name") or "")
-            price_raw = (
-                item.get("payg_price")
-                if item.get("payg_price") is not None
-                else item.get("price")
-            )
-            machines.append(
-                MarketMachine(
-                    machine_id=str(item.get("machine_id") or item.get("uuid") or ""),
-                    machine_alias=str(item.get("machine_alias") or item.get("hostname") or ""),
-                    region_sign=str(item.get("region_sign") or ""),
-                    region_name=region_display_name(
-                        str(item.get("region_sign") or ""),
-                        str(item.get("region_name") or ""),
-                    ),
-                    gpu_name=gpu_name,
-                    gpu_idle_num=int(item.get("gpu_idle_num") or 0),
-                    gpu_total_num=int(item.get("gpu_total_num") or item.get("gpu_order_num") or 0),
-                    price_per_hour=_normalize_price(price_raw),
-                    cuda_version=str(item.get("cuda_v") or item.get("cuda_version") or ""),
-                    cpu_per_gpu=int(item.get("cpu_per_gpu") or 0),
-                    memory_gb_per_gpu=int(item.get("memory_per_gpu") or 0),
-                    raw=item,
-                )
-            )
+            if page >= max_pages and machines:
+                break
         return machines
 
     async def list_owned_instances(self) -> list[OwnedInstance]:

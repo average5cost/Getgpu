@@ -63,6 +63,7 @@ class MonitorEngine:
         self._auth_alerted: bool = False
         self._expiring_alerted_exp: int | None = None
         self._full_machine_until: dict[str, float] = {}
+        self._last_alert_sig: dict[str, tuple[str, ...]] = {}
         self._instances_fetched_at: float = 0.0
         self._bg_tasks: set[asyncio.Task[object]] = set()
 
@@ -443,22 +444,29 @@ class MonitorEngine:
     async def _notify_idle_availability(self, task: MonitorTask, machines: list[MarketMachine]) -> None:
         candidates = select_market_candidates(task, machines, required_gpus=1)
         if not candidates:
+            self._last_alert_sig.pop(task.id, None)
             return
-        if _seconds_since(task.last_notified_at) < task.notify_cooldown_sec:
+        top = candidates[:5]
+        sig = tuple(m.machine_id for m in top)
+        prev_sig = self._last_alert_sig.get(task.id)
+        elapsed = _seconds_since(task.last_notified_at)
+        # Same exact machines as last email -> wait 3x cooldown (e.g. 30 min) instead of spamming every 10 min
+        min_wait = task.notify_cooldown_sec * 3 if prev_sig == sig else task.notify_cooldown_sec
+        if elapsed < min_wait:
             return
 
-        top = candidates[:5]
         lines = [
-            f"- {m.region_name or m.region_sign} | {m.gpu_name} | 空闲 {m.gpu_idle_num} 卡 | ¥{m.price_per_hour:.2f}/时"
+            f"- {m.region_name or m.region_sign} {m.machine_alias} | {m.gpu_name} | 空闲 {m.gpu_idle_num}/{m.gpu_total_num} 卡 | 槽位 {m.binding_instance_num}/{m.max_instance_num} | ¥{m.price_per_hour:.2f}/时"
             for m in top
         ]
         mode_desc = "仅监测模式（不自动下单）" if task.state == TaskState.MONITOR_ONLY else "已有运行中卡，本次仅提醒"
-        title = f"[GetGPU 空卡提醒] {task.name} 发现 {len(candidates)} 台可用机器"
+        title = f"[GetGPU 空卡提醒] {task.name} 发现 {len(candidates)} 台真可租机器"
         body = (
             f"当前状态：{mode_desc}\n"
             f"已拿配额：{task.acquired_cards}/{task.quota_cards}\n"
             f"优先候选机器：\n" + "\n".join(lines) + "\n\n前往控制台：https://www.autodl.com/market/list"
         )
+        self._last_alert_sig[task.id] = sig
         task.last_notified_at = utc_now_iso()
         self.storage.save_task(task)
         self.storage.add_event(

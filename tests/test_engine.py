@@ -195,3 +195,20 @@ def test_anti_collision_prefers_more_idle_and_region_expansion() -> None:
 
     task_cheap = task_safe.model_copy(update={"prefer_more_idle": False})
     assert select_market_candidates(task_cheap, machines, 1)[0].machine_id == "cheap-1"
+
+
+def test_filter_autodl_ghost_machines() -> None:
+    from getgpu.adapters.autodl_web import _is_rentable_machine
+
+    # Real full-slot host (151/151) -> must be rejected
+    assert not _is_rentable_machine(
+        {"gpu_idle_num": 1, "payg": True, "on_line": 2, "health_status": 0, "heart_status": 0, "binding_instance_num": 151, "max_instance_num": 151}
+    )
+    # Real maintenance/offline host (on_line=3) -> must be rejected
+    assert not _is_rentable_machine(
+        {"gpu_idle_num": 7, "payg": True, "on_line": 3, "health_status": 0, "heart_status": 0, "binding_instance_num": 121, "max_instance_num": 156}
+    )
+    # Real rentable host (on_line=2 and binding < max) -> must pass
+    assert _is_rentable_machine(
+        {"gpu_idle_num": 1, "payg": True, "on_line": 2, "health_status": 0, "heart_status": 0, "binding_instance_num": 143, "max_instance_num": 144}
+    )

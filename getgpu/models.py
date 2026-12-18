@@ -37,6 +37,10 @@ class MarketMachine(BaseModel):
     cuda_version: str = ""
     cpu_per_gpu: int = 0
     memory_gb_per_gpu: int = 0
+    binding_instance_num: int = 0
+    max_instance_num: int = 0
+    on_line: int = 2
+    can_create_new: bool = True
     raw: dict[str, Any] = Field(default_factory=dict)
 
 
