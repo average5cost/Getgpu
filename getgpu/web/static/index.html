@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GetGPU · AutoDL 显卡监测与自动拿卡</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="statusDot"></span>
+      <h1>GetGPU</h1>
+      <span class="pill" id="adapterBadge">加载中...</span>
+      <span class="pill hidden" id="tokenBadge"></span>
+    </div>
+    <div class="actions">
+      <span class="meta" id="pollMeta">尚未轮询</span>
+      <button class="btn" id="btnPollNow">立即检测</button>
+      <button class="btn" id="btnTogglePause">暂停轮询</button>
+      <button class="btn primary" id="btnOpenTaskModal">+ 新建策略</button>
+      <button class="btn" id="btnOpenSettings">设置 / 邮箱</button>
+    </div>
+  </header>
+
+  <div id="errorBanner" class="banner hidden"></div>
+
+  <main class="container">
+    <section class="stats-grid">
+      <div class="stat-card"><div class="label">我的运行中卡数</div><div class="val" id="statRunning">0</div></div>
+      <div class="stat-card"><div class="label">市场空闲总卡数</div><div class="val" id="statMarketIdle">0</div></div>
+      <div class="stat-card"><div class="label">待命拿卡策略</div><div class="val" id="statArmed">0</div></div>
+      <div class="stat-card"><div class="label">仅监测策略</div><div class="val" id="statMonitor">0</div></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>策略任务（自动拿卡 → 达标锁定仅监测）</h2>
+      </div>
+      <div id="tasksContainer" class="task-list"></div>
+    </section>
+
+    <section class="split-grid">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>我的实例（当前持卡状态）</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>名称/UUID</th><th>显卡</th><th>地区</th><th>状态</th><th>宿主机空卡</th></tr></thead>
+            <tbody id="instancesBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>算力市场空闲机器</h2>
+          <input id="marketFilter" class="search" placeholder="筛选型号或地区，如 4090 / 3090" />
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>地区</th><th>显卡</th><th>空闲/总计</th><th>单价</th><th>CUDA</th></tr></thead>
+            <tbody id="marketBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>运行日志与提醒记录</h2></div>
+      <div id="eventsContainer" class="event-list"></div>
+    </section>
+  </main>
+
+  <div id="taskModal" class="modal hidden">
+    <div class="modal-card">
+      <h3>新建监控 / 自动拿卡策略</h3>
+      <form id="taskForm" class="form-grid">
+        <label>策略名称<input name="name" value="实验-3090优先拿卡" required /></label>
+        <label>目标显卡（逗号分隔，按优先级排序，支持 3090 / 40系）
+          <input name="gpu_patterns" value="RTX 3090, RTX 4090, 40系" required />
+        </label>
+        <label>限制地区（逗号分隔，按先后顺序优先，支持中文，留空不限）
+          <input name="regions" value="内蒙, 西北, 重庆, 北京A" placeholder="如：内蒙, 西北, 重庆, 北京A" />
+        </label>
+        <label>单卡最高时价（元/小时）<input name="max_price_per_hour" type="number" step="0.01" value="2.80" required /></label>
+        <label>自动拿下几张卡（设为 0 则纯监测不下单）<input name="quota_cards" type="number" min="0" max="16" value="1" required /></label>
+        <label>单台实例申请卡数<input name="gpu_num_per_instance" type="number" min="1" max="8" value="1" required /></label>
+        <label>拿卡方式
+          <select name="acquire_mode">
+            <option value="power_on_first">优先开机已有匹配关机实例，没有再新租</option>
+            <option value="new_only">直接从市场按镜像新租</option>
+            <option value="power_on_only">仅蹲守并开机已有匹配关机实例</option>
+          </select>
+        </label>
+        <label>镜像预设（默认已选你的 PyTorch 2.5.1 / Py3.12 / CUDA 12.4）
+          <select id="imagePreset">
+            <option value="hub.kce.ksyun.com/autodl-image/torch:cuda12.4-cudnn-devel-ubuntu22.04-py312-torch2.5.1" selected>
+              PyTorch 2.5.1 · Python 3.12 (ubuntu22.04) · CUDA 12.4（推荐默认）
+            </option>
+            <option value="ccr.ccs.tencentyun.com/autodl-private-cloud/torch:cuda12.4-cudnn-devel-ubuntu22.04-py312-torch2.5.1">
+              PyTorch 2.5.1 · Python 3.12 (ubuntu22.04) · CUDA 12.4（腾讯云镜像源）
+            </option>
+            <option value="">自定义镜像地址 / 私有镜像 UUID</option>
+          </select>
+        </label>
+        <label>镜像标识 / UUID（一般保持默认即可）
+          <input name="image_uuid" id="imageUuidInput" value="hub.kce.ksyun.com/autodl-image/torch:cuda12.4-cudnn-devel-ubuntu22.04-py312-torch2.5.1" />
+        </label>
+        <label>数据盘扩容 GB<input name="expand_data_disk_gb" type="number" min="0" value="0" /></label>
+        <label>仅监测冷却时间（秒）<input name="notify_cooldown_sec" type="number" min="30" value="600" /></label>
+        <label class="check"><input name="only_when_zero_running" type="checkbox" checked /> 仅当我当前运行中卡数为 0 时触发首张自动拿卡</label>
+        <label class="check"><input name="dry_run" type="checkbox" checked /> 演习模式（不扣费，仅模拟拿卡与发邮件流程）</label>
+        <div class="modal-foot">
+          <button type="button" class="btn" id="btnCloseTask">取消</button>
+          <button type="submit" class="btn primary">保存策略</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="settingsModal" class="modal hidden">
+    <div class="modal-card">
+      <h3>系统设置（子账号 Token & 手机邮件推送）</h3>
+      <form id="settingsForm" class="form-grid">
+        <label>数据源模式
+          <select name="adapter">
+            <option value="mock">mock（本地仿真演示，安全测试）</option>
+            <option value="autodl_web">autodl_web（AutoDL 真实子账号/个人账号）</option>
+          </select>
+        </label>
+        <label>AutoDL Authorization Token（留空保持已存值，或用油猴脚本一键同步）
+          <input name="autodl_token" type="password" placeholder="从 AutoDL 网页 F12 复制，或点下方安装油猴脚本自动同步" />
+        </label>
+        <label>油猴同步密钥（已自动写入下方脚本，远程部署时备用）
+          <input name="sync_key" readonly />
+        </label>
+        <label>轮询间隔（秒）<input name="poll_interval_sec" type="number" min="5" value="25" /></label>
+        <label>随机抖动（秒）<input name="poll_jitter_sec" type="number" min="0" value="5" /></label>
+        <label class="check"><input name="smtp_enabled" type="checkbox" /> 启用 SMTP 邮件推送到手机</label>
+        <label>SMTP 服务器（QQ: smtp.qq.com / 163: smtp.163.com）<input name="smtp_host" value="smtp.qq.com" /></label>
+        <label>端口（SSL 常用 465 / TLS 常用 587）<input name="smtp_port" type="number" value="465" /></label>
+        <label class="check"><input name="smtp_use_ssl" type="checkbox" checked /> 使用 SSL 加密</label>
+        <label>发件人邮箱账号<input name="smtp_username" placeholder="yourname@qq.com" /></label>
+        <label>邮箱授权码（留空保持已存值）<input name="smtp_password" type="password" placeholder="SMTP 授权码，非登录密码" /></label>
+        <label>收件人邮箱（逗号分隔）<input name="smtp_recipients" placeholder="接收通知的手机邮箱" /></label>
+        <div id="settingsResult" class="result-box hidden"></div>
+        <div class="modal-foot">
+          <a class="btn" href="/api/userscript/getgpu-sync.user.js" target="_blank" rel="noopener">安装油猴脚本</a>
+          <button type="button" class="btn" id="btnTestAuth">测试 Token</button>
+          <button type="button" class="btn" id="btnTestEmail">发测试邮件</button>
+          <button type="button" class="btn" id="btnCloseSettings">关闭</button>
+          <button type="submit" class="btn primary">保存设置</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=6"></script>
+</body>
+</html>
