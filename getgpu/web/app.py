@@ -88,6 +88,10 @@ def create_app(
         return {
             "adapter": monitor.adapter.name,
             "paused": monitor.paused,
+            "poll_mode": monitor.poll_mode,
+            "armed_poll_interval_sec": monitor.settings.armed_poll_interval_sec,
+            "poll_interval_sec": monitor.settings.poll_interval_sec,
+            "direct_connect": monitor.settings.direct_connect,
             "last_poll_at": monitor.last_poll_at,
             "last_error": monitor.last_error,
             "token_info": inspect_jwt_token(monitor.settings.autodl_token),
@@ -99,7 +103,7 @@ def create_app(
 
     @app.post("/api/poll")
     async def trigger_poll() -> dict[str, int]:
-        return await monitor.run_once()
+        return await monitor.run_once(force_refresh_instances=True)
 
     @app.post("/api/pause")
     async def toggle_global_pause(paused: bool = True) -> dict[str, bool]:

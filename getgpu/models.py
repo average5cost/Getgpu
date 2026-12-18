@@ -81,6 +81,7 @@ class MonitorTaskCreate(BaseModel):
     target_instance_uuids: list[str] = Field(default_factory=list)
     image_uuid: str = DEFAULT_PYTORCH_IMAGE
     expand_data_disk_gb: int = Field(default=0, ge=0, le=2000)
+    prefer_more_idle: bool = True
     dry_run: bool = True
     notify_cooldown_sec: int = Field(default=600, ge=30, le=86400)
 

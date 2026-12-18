@@ -61,7 +61,10 @@ def select_market_candidates(
         prio = match_gpu_priority(m.gpu_name, task.gpu_patterns)
         if prio is None:
             continue
-        scored.append((prio, reg_prio, m.price_per_hour, -m.gpu_idle_num, m))
+        if task.prefer_more_idle:
+            scored.append((prio, reg_prio, -m.gpu_idle_num, m.price_per_hour, m))
+        else:
+            scored.append((prio, reg_prio, m.price_per_hour, -m.gpu_idle_num, m))
     scored.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
     return [item[4] for item in scored]
 

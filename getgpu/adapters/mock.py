@@ -75,10 +75,13 @@ class MockAutoDLAdapter(ProviderAdapter):
         self,
         regions: list[str] | None = None,
         gpu_names: list[str] | None = None,
+        max_pages: int = 5,
     ) -> list[MarketMachine]:
         result = [m.model_copy(deep=True) for m in self.machines]
         if regions:
             result = [m for m in result if m.region_sign in regions]
+        if gpu_names:
+            result = [m for m in result if m.gpu_name in gpu_names]
         return result
 
     async def list_owned_instances(self) -> list[OwnedInstance]:

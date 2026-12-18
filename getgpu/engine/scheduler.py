@@ -63,12 +63,15 @@ class MonitorEngine:
         self._auth_alerted: bool = False
         self._expiring_alerted_exp: int | None = None
         self._full_machine_until: dict[str, float] = {}
+        self._instances_fetched_at: float = 0.0
+        self._bg_tasks: set[asyncio.Task[object]] = set()
 
         self.latest_machines: list[MarketMachine] = []
         self.latest_instances: list[OwnedInstance] = []
         self.last_poll_at: str | None = None
         self.last_error: str = ""
         self.paused: bool = False
+        self.poll_mode: str = "monitor"  # "armed" | "monitor"
 
     async def start(self) -> None:
         recovered = self.storage.recover_stuck_acquiring()
@@ -93,7 +96,17 @@ class MonitorEngine:
                 await self._loop_task
             except asyncio.CancelledError:
                 pass
+        await self.flush_notifications(timeout=5.0)
         await self.adapter.close()
+
+    async def flush_notifications(self, timeout: float = 10.0) -> None:
+        if self._bg_tasks:
+            await asyncio.wait(list(self._bg_tasks), timeout=timeout)
+
+    def _fire_notify(self, title: str, body: str, badge: str) -> None:
+        task = asyncio.create_task(self.notifier.notify(title=title, body=body, badge=badge))
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
 
     async def reload_settings(self, new_settings: RuntimeSettings) -> None:
         old_adapter = self.adapter
@@ -102,15 +115,21 @@ class MonitorEngine:
         self.adapter = build_adapter(new_settings)
         self._auth_alerted = False
         self._expiring_alerted_exp = None
+        self._instances_fetched_at = 0.0
         await old_adapter.close()
 
     async def _poll_loop(self) -> None:
         while not self._stop_event.is_set():
             if not self.paused:
                 await self.run_once()
-            base = self.settings.poll_interval_sec
-            jitter = random.uniform(-self.settings.poll_jitter_sec, self.settings.poll_jitter_sec)
-            wait_sec = max(5.0, base + jitter + self._backoff_sec)
+            if self.poll_mode == "armed":
+                base = self.settings.armed_poll_interval_sec
+                jitter = random.uniform(-0.8, 0.8)
+                wait_sec = max(2.0, base + jitter + self._backoff_sec)
+            else:
+                base = self.settings.poll_interval_sec
+                jitter = random.uniform(-self.settings.poll_jitter_sec, self.settings.poll_jitter_sec)
+                wait_sec = max(5.0, base + jitter + self._backoff_sec)
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=wait_sec)
             except asyncio.TimeoutError:
@@ -136,15 +155,60 @@ class MonitorEngine:
         )
         await self.notifier.notify(title=title, body=detail, badge="Token 预警")
 
-    async def run_once(self) -> dict[str, int]:
+    async def _build_market_query(
+        self,
+        tasks: list[MonitorTask],
+    ) -> tuple[list[str] | None, list[str] | None, int]:
+        armed = [t for t in tasks if t.state == TaskState.ARMED]
+        if not armed:
+            self.poll_mode = "monitor"
+            return None, None, 5
+
+        self.poll_mode = "armed"
+        all_regions = any(not t.regions for t in armed)
+        regions: list[str] | None = None
+        if not all_regions:
+            regions = []
+            for t in armed:
+                for r in t.regions:
+                    if r.strip() and r.strip() not in regions:
+                        regions.append(r.strip())
+
+        patterns: list[str] = []
+        for t in armed:
+            for p in t.gpu_patterns:
+                if p.strip() and p.strip() not in patterns:
+                    patterns.append(p.strip())
+        gpu_names = await self.adapter.resolve_gpu_type_names(patterns)
+        # Single-page fast query when server-side gpu_type_name filter is active; else 2 pages
+        max_pages = 1 if gpu_names else 2
+        return regions, (gpu_names or None), max_pages
+
+    async def run_once(self, force_refresh_instances: bool = False) -> dict[str, int]:
         await self._check_token_expiry()
+        tasks = self.storage.list_tasks()
         try:
-            machines, instances = await asyncio.gather(
-                self.adapter.list_market_machines(),
-                self.adapter.list_owned_instances(),
+            regions, gpu_names, max_pages = await self._build_market_query(tasks)
+            now = time.monotonic()
+            need_instances = (
+                force_refresh_instances
+                or self._instances_fetched_at == 0.0
+                or (now - self._instances_fetched_at) >= self.settings.instance_sync_interval_sec
             )
+            if need_instances:
+                machines, instances = await asyncio.gather(
+                    self.adapter.list_market_machines(regions=regions, gpu_names=gpu_names, max_pages=max_pages),
+                    self.adapter.list_owned_instances(),
+                )
+                self._instances_fetched_at = time.monotonic()
+                self.latest_instances = instances
+            else:
+                machines = await self.adapter.list_market_machines(
+                    regions=regions, gpu_names=gpu_names, max_pages=max_pages
+                )
+                instances = self.latest_instances
+
             self.latest_machines = machines
-            self.latest_instances = instances
             self.last_poll_at = utc_now_iso()
             self.last_error = ""
             self._backoff_sec = 0
@@ -174,12 +238,14 @@ class MonitorEngine:
             self.last_error = f"轮询异常: {exc}"
             return {"machines": 0, "instances": 0, "tasks": 0}
 
-        tasks = self.storage.list_tasks()
         for task in tasks:
             if task.state == TaskState.PAUSED:
                 continue
-            await self._process_task(task, machines, instances)
-        return {"machines": len(machines), "instances": len(instances), "tasks": len(tasks)}
+            await self._process_task(task, machines, self.latest_instances)
+        # Re-evaluate poll_mode after state transitions (e.g. ARMED -> MONITOR_ONLY)
+        after_tasks = self.storage.list_tasks()
+        self.poll_mode = "armed" if any(t.state == TaskState.ARMED for t in after_tasks) else "monitor"
+        return {"machines": len(machines), "instances": len(self.latest_instances), "tasks": len(after_tasks)}
 
     def _save_market_snapshot(self, machines: list[MarketMachine]) -> None:
         agg: dict[tuple[str, str], tuple[int, float]] = {}
@@ -234,7 +300,13 @@ class MonitorEngine:
                 self.storage.save_task(fresh)
                 return False
 
-            live_instances = await self.adapter.list_owned_instances()
+            cache_age = time.monotonic() - self._instances_fetched_at
+            if self._instances_fetched_at == 0.0 or cache_age >= self.settings.instance_sync_interval_sec:
+                live_instances = await self.adapter.list_owned_instances()
+                self.latest_instances = live_instances
+                self._instances_fetched_at = time.monotonic()
+            else:
+                live_instances = instances
             running = count_running_gpus(fresh, live_instances)
             if fresh.only_when_zero_running and fresh.acquired_cards == 0 and running > 0:
                 return False
@@ -258,6 +330,7 @@ class MonitorEngine:
             fresh.state = TaskState.ACQUIRING
             self.storage.save_task(fresh)
             result = await self._execute_acquire(fresh, shutdown_list, market_list, want_gpus)
+            self._instances_fetched_at = 0.0  # Force fresh instance list on next poll
 
             if result.success:
                 fresh.acquired_cards += max(1, result.gpu_num)
@@ -365,7 +438,7 @@ class MonitorEngine:
         self.storage.add_event(
             EventRecord(task_id=task.id, level="success", event_type="acquired", title=title, detail=detail)
         )
-        await self.notifier.notify(title=title, body=detail, badge="已拿卡" if not task.dry_run else "演习拿卡")
+        self._fire_notify(title=title, body=detail, badge="已拿卡" if not task.dry_run else "演习拿卡")
 
     async def _notify_idle_availability(self, task: MonitorTask, machines: list[MarketMachine]) -> None:
         candidates = select_market_candidates(task, machines, required_gpus=1)
@@ -391,7 +464,7 @@ class MonitorEngine:
         self.storage.add_event(
             EventRecord(task_id=task.id, level="info", event_type="idle_alert", title=title, detail=body)
         )
-        await self.notifier.notify(title=title, body=body, badge="空卡提醒")
+        self._fire_notify(title=title, body=body, badge="空卡提醒")
 
     def rearm_task(self, task_id: str, reset_acquired: bool = True) -> MonitorTask | None:
         task = self.storage.get_task(task_id)

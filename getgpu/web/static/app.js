@@ -50,7 +50,7 @@ function renderTasks(tasks) {
         <div class="task-title">${esc(t.name)} ${stateBadge(t.state)} ${dryTag}</div>
         <div class="task-sub">
           目标池：${esc(t.gpu_patterns.join(" > "))} ｜ 上限 ¥${t.max_price_per_hour}/时 ｜ 拿卡进度：<b>${t.acquired_cards} / ${t.quota_cards}</b> 张<br/>
-          方式：${esc(modeMap[t.acquire_mode] || t.acquire_mode)} ｜ ${t.only_when_zero_running ? "仅当前0卡时触发首张" : "不足配额即补齐"}
+          方式：${esc(modeMap[t.acquire_mode] || t.acquire_mode)} ｜ ${t.prefer_more_idle ? "防撞车(空卡多优先)" : "最低价优先"} ｜ ${t.only_when_zero_running ? "仅0卡触发首张" : "不足配额即补齐"}
           ${t.last_error ? `<br/><span style="color:#fca5a5">最近错误：${esc(t.last_error)}</span>` : ""}
         </div>
       </div>
@@ -113,6 +113,14 @@ async function refresh() {
     const data = await api("/api/overview");
     latestData = data;
     $("adapterBadge").textContent = data.adapter === "mock" ? "演示模式 (mock)" : "AutoDL 真实通道";
+    const sBadge = $("speedBadge");
+    if (data.poll_mode === "armed") {
+      sBadge.textContent = `极速抢卡 ${data.armed_poll_interval_sec}s${data.direct_connect ? "·直连" : ""}`;
+      sBadge.className = "pill armed";
+    } else {
+      sBadge.textContent = `常规监测 ${data.poll_interval_sec}s`;
+      sBadge.className = "pill monitor";
+    }
     const tInfo = data.token_info || {};
     const tBadge = $("tokenBadge");
     if (data.adapter === "autodl_web" || tInfo.exp) {
@@ -191,6 +199,7 @@ $("taskForm").onsubmit = async (e) => {
       expand_data_disk_gb: Number(fd.get("expand_data_disk_gb") || 0),
       notify_cooldown_sec: Number(fd.get("notify_cooldown_sec") || 600),
       only_when_zero_running: fd.get("only_when_zero_running") === "on",
+      prefer_more_idle: fd.get("prefer_more_idle") === "on",
       dry_run: fd.get("dry_run") === "on",
     }),
   });
@@ -207,8 +216,10 @@ $("btnOpenSettings").onclick = async () => {
   f.autodl_token.value = "";
   f.autodl_token.placeholder = s.has_autodl_token ? "已保存 Token（留空保持不变）" : "粘贴 AutoDL Authorization Token";
   f.sync_key.value = s.sync_key || "";
+  f.armed_poll_interval_sec.value = s.armed_poll_interval_sec ?? 4;
   f.poll_interval_sec.value = s.poll_interval_sec;
   f.poll_jitter_sec.value = s.poll_jitter_sec;
+  f.direct_connect.checked = s.direct_connect !== false;
   f.smtp_enabled.checked = s.smtp.enabled;
   f.smtp_host.value = s.smtp.host;
   f.smtp_port.value = s.smtp.port;
@@ -230,8 +241,10 @@ async function saveSettingsForm() {
       adapter: f.adapter.value,
       autodl_token: f.autodl_token.value.trim(),
       autodl_base_url: (loadedSettings && loadedSettings.autodl_base_url) || "https://www.autodl.com",
+      armed_poll_interval_sec: Number(f.armed_poll_interval_sec.value),
       poll_interval_sec: Number(f.poll_interval_sec.value),
       poll_jitter_sec: Number(f.poll_jitter_sec.value),
+      direct_connect: f.direct_connect.checked,
       telegram: (loadedSettings && loadedSettings.telegram) || { enabled: false, bot_token: "", chat_id: "" },
       smtp: {
         enabled: f.smtp_enabled.checked,

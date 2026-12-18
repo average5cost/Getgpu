@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 from typing import Any
 import httpx
 
@@ -12,8 +13,9 @@ from getgpu.adapters.base import (
     ProviderAdapter,
     RateLimitError,
 )
+from getgpu.engine.matcher import match_gpu_priority
 from getgpu.models import DEFAULT_PYTORCH_IMAGE, MarketMachine, OwnedInstance
-from getgpu.regions import DEFAULT_REGION_SIGNS, region_display_name
+from getgpu.regions import DEFAULT_REGION_SIGNS, region_display_name, resolve_region_signs
 
 
 def _normalize_price(raw_price: Any) -> float:
@@ -45,15 +47,22 @@ class AutoDLWebAdapter(ProviderAdapter):
         self,
         token: str,
         base_url: str = "https://www.autodl.com",
-        timeout_sec: float = 15.0,
+        timeout_sec: float = 12.0,
+        direct_connect: bool = True,
     ) -> None:
         self.token = token.strip()
         self.base_url = base_url.rstrip("/")
+        self.direct_connect = direct_connect
         self._resolved_paths: dict[str, str] = {}
         self._cached_regions: list[str] = []
+        self._cached_gpu_types: list[str] = []
+        use_http2 = importlib.util.find_spec("h2") is not None
         self._client = httpx.AsyncClient(
             base_url=self.base_url,
             timeout=timeout_sec,
+            trust_env=not direct_connect,
+            http2=use_http2,
+            limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
             headers={
                 "Authorization": self.token,
                 "Content-Type": "application/json;charset=UTF-8",
@@ -166,10 +175,12 @@ class AutoDLWebAdapter(ProviderAdapter):
             "region_sign_list": regions,
         }
 
-    async def _discover_regions(self) -> list[str]:
+    async def _discover_catalog(self) -> tuple[list[str], list[str]]:
         if self._cached_regions:
-            return self._cached_regions
-        found: list[str] = []
+            return self._cached_regions, self._cached_gpu_types
+        found_regions: list[str] = []
+        found_gpus: list[str] = []
+        gpu_hints = ("rtx", "gtx", "a100", "a800", "h800", "h100", "h20", "v100", "l20", "l40", "a40", "t4", "3090", "4090", "5090")
         try:
             body = await self._post_any(
                 "region_gpu_type",
@@ -181,33 +192,49 @@ class AutoDLWebAdapter(ProviderAdapter):
                 cur = stack.pop()
                 if isinstance(cur, dict):
                     rs = cur.get("region_sign")
-                    if isinstance(rs, str) and rs and rs not in found:
-                        found.append(rs)
-                    stack.extend(cur.values())
+                    if isinstance(rs, str) and rs and rs not in found_regions:
+                        found_regions.append(rs)
+                    for k, v in cur.items():
+                        if k in {"gpu_name", "gpu_type_name", "gpu_type"} and isinstance(v, str) and v:
+                            if v not in found_gpus:
+                                found_gpus.append(v)
+                        elif isinstance(k, str) and any(h in k.lower() for h in gpu_hints) and k not in found_gpus:
+                            found_gpus.append(k)
+                        stack.append(v)
                 elif isinstance(cur, list):
                     stack.extend(cur)
         except Exception:  # noqa: BLE001
             pass
+
         merged: list[str] = list(DEFAULT_REGION_SIGNS)
-        for rs in found:
+        for rs in found_regions:
             if rs not in merged:
                 merged.append(rs)
         self._cached_regions = merged
-        return merged
+        self._cached_gpu_types = found_gpus
+        return merged, found_gpus
+
+    async def resolve_gpu_type_names(self, patterns: list[str]) -> list[str]:
+        if not patterns:
+            return []
+        _, gpu_types = await self._discover_catalog()
+        return [g for g in gpu_types if match_gpu_priority(g, patterns) is not None]
 
     async def list_market_machines(
         self,
         regions: list[str] | None = None,
         gpu_names: list[str] | None = None,
+        max_pages: int = 5,
     ) -> list[MarketMachine]:
         paths = [
             "/api/v1/sub_user/user/machine/list",
             "/api/v1/user/machine/list",
         ]
-        target_regions = list(regions) if regions else await self._discover_regions()
+        known_regions, _ = await self._discover_catalog()
+        target_regions = resolve_region_signs(regions, known_regions) if regions else known_regions
         target_gpus = list(gpu_names or [])
         items: list[dict[str, Any]] = []
-        for page in range(1, 6):
+        for page in range(1, max(1, max_pages) + 1):
             payload = self._market_payload(target_regions, target_gpus, page_index=page, page_size=20)
             body = await self._post_any("market_list", paths, payload)
             data = body.get("data") or {}

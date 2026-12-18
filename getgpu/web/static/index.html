@@ -12,6 +12,7 @@
       <span class="dot" id="statusDot"></span>
       <h1>GetGPU</h1>
       <span class="pill" id="adapterBadge">加载中...</span>
+      <span class="pill" id="speedBadge">监测中</span>
       <span class="pill hidden" id="tokenBadge"></span>
     </div>
     <div class="actions">
@@ -111,6 +112,7 @@
         <label>数据盘扩容 GB<input name="expand_data_disk_gb" type="number" min="0" value="0" /></label>
         <label>仅监测冷却时间（秒）<input name="notify_cooldown_sec" type="number" min="30" value="600" /></label>
         <label class="check"><input name="only_when_zero_running" type="checkbox" checked /> 仅当我当前运行中卡数为 0 时触发首张自动拿卡</label>
+        <label class="check"><input name="prefer_more_idle" type="checkbox" checked /> 防撞车模式：同型号同地区优先抢空卡最多的主机（降低满租失败）</label>
         <label class="check"><input name="dry_run" type="checkbox" checked /> 演习模式（不扣费，仅模拟拿卡与发邮件流程）</label>
         <div class="modal-foot">
           <button type="button" class="btn" id="btnCloseTask">取消</button>
@@ -136,8 +138,10 @@
         <label>油猴同步密钥（已自动写入下方脚本，远程部署时备用）
           <input name="sync_key" readonly />
         </label>
-        <label>轮询间隔（秒）<input name="poll_interval_sec" type="number" min="5" value="25" /></label>
-        <label>随机抖动（秒）<input name="poll_jitter_sec" type="number" min="0" value="5" /></label>
+        <label>抢卡期高频间隔（秒，0卡待命时生效，建议 3~5 秒）<input name="armed_poll_interval_sec" type="number" min="2" max="120" value="4" /></label>
+        <label>仅监测慢速间隔（秒，拿满后自动降速）<input name="poll_interval_sec" type="number" min="5" value="30" /></label>
+        <label>慢速随机抖动（秒）<input name="poll_jitter_sec" type="number" min="0" value="5" /></label>
+        <label class="check"><input name="direct_connect" type="checkbox" checked /> 直连 AutoDL（忽略系统代理，降低抢卡延迟）</label>
         <label class="check"><input name="smtp_enabled" type="checkbox" /> 启用 SMTP 邮件推送到手机</label>
         <label>SMTP 服务器（QQ: smtp.qq.com / 163: smtp.163.com）<input name="smtp_host" value="smtp.qq.com" /></label>
         <label>端口（SSL 常用 465 / TLS 常用 587）<input name="smtp_port" type="number" value="465" /></label>
@@ -157,6 +161,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

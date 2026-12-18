@@ -29,8 +29,11 @@ class RuntimeSettings(BaseModel):
     adapter: str = "mock"  # "autodl_web" | "mock"
     autodl_token: str = ""
     autodl_base_url: str = "https://www.autodl.com"
-    poll_interval_sec: int = Field(default=25, ge=5, le=3600)
+    poll_interval_sec: int = Field(default=30, ge=5, le=3600)
     poll_jitter_sec: int = Field(default=5, ge=0, le=60)
+    armed_poll_interval_sec: int = Field(default=4, ge=2, le=120)
+    instance_sync_interval_sec: int = Field(default=25, ge=5, le=300)
+    direct_connect: bool = True
     sync_key: str = Field(default_factory=lambda: secrets.token_urlsafe(18))
     smtp: SmtpConfig = Field(default_factory=SmtpConfig)
     telegram: TelegramConfig = Field(default_factory=TelegramConfig)
@@ -50,8 +53,11 @@ class EnvSettings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8765
     db_path: str = "data/getgpu.db"
-    poll_interval_sec: int = 25
+    poll_interval_sec: int = 30
     poll_jitter_sec: int = 5
+    armed_poll_interval_sec: int = 4
+    instance_sync_interval_sec: int = 25
+    direct_connect: bool = True
 
     smtp_enabled: bool = False
     smtp_host: str = "smtp.qq.com"
@@ -76,6 +82,9 @@ class EnvSettings(BaseSettings):
             autodl_base_url=self.autodl_base_url.rstrip("/"),
             poll_interval_sec=max(5, self.poll_interval_sec),
             poll_jitter_sec=max(0, self.poll_jitter_sec),
+            armed_poll_interval_sec=max(2, self.armed_poll_interval_sec),
+            instance_sync_interval_sec=max(5, self.instance_sync_interval_sec),
+            direct_connect=self.direct_connect,
             smtp=SmtpConfig(
                 enabled=self.smtp_enabled,
                 host=self.smtp_host,

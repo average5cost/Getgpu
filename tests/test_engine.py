@@ -48,11 +48,16 @@ def test_acquire_one_then_lock_monitor_only(tmp_path: Path) -> None:
         )
     )
 
-    asyncio.run(engine.run_once())
+    async def _poll_once() -> None:
+        await engine.run_once()
+        await engine.flush_notifications()
+
+    asyncio.run(_poll_once())
     updated = storage.get_task(task.id)
     assert updated is not None
     assert updated.acquired_cards == 1
     assert updated.state == TaskState.MONITOR_ONLY
+    assert engine.poll_mode == "monitor"
     assert any("已拿下显卡" in title for title, _ in sent)
     assert sum(1 for i in adapter.instances if i.is_running) == 1
 
@@ -168,3 +173,25 @@ def test_chinese_region_priority_prefers_neimeng() -> None:
     picked = select_market_candidates(task, machines, required_gpus=1)
     # bj-B1 (北京B区) excluded; nm-B1 (内蒙) beats west-B (西北) beats cq-A1 (重庆)
     assert [m.machine_id for m in picked] == ["m3", "m2", "m4"]
+
+
+def test_anti_collision_prefers_more_idle_and_region_expansion() -> None:
+    from getgpu.engine.matcher import select_market_candidates
+    from getgpu.models import MarketMachine, MonitorTask
+    from getgpu.regions import resolve_region_signs
+
+    signs = resolve_region_signs(["内蒙", "重庆"])
+    assert "nm-B1" in signs and "cq-A1" in signs and "west-B" not in signs
+
+    machines = [
+        MarketMachine(machine_id="cheap-1", region_sign="nm-B1", gpu_name="RTX 3090", gpu_idle_num=1, price_per_hour=1.20),
+        MarketMachine(machine_id="safe-4", region_sign="nm-B1", gpu_name="RTX 3090", gpu_idle_num=4, price_per_hour=1.38),
+    ]
+    task_safe = MonitorTask(
+        id="t-safe", name="防撞车", gpu_patterns=["RTX 3090"],
+        regions=["内蒙"], max_price_per_hour=2.0, prefer_more_idle=True,
+    )
+    assert select_market_candidates(task_safe, machines, 1)[0].machine_id == "safe-4"
+
+    task_cheap = task_safe.model_copy(update={"prefer_more_idle": False})
+    assert select_market_candidates(task_cheap, machines, 1)[0].machine_id == "cheap-1"

@@ -41,8 +41,13 @@ class ProviderAdapter(ABC):
         self,
         regions: list[str] | None = None,
         gpu_names: list[str] | None = None,
+        max_pages: int = 5,
     ) -> list[MarketMachine]:
         """Return currently available GPU machines in the marketplace."""
+
+    async def resolve_gpu_type_names(self, patterns: list[str]) -> list[str]:
+        """Map fuzzy GPU patterns to exact upstream gpu_type_name strings if known."""
+        return []
 
     @abstractmethod
     async def list_owned_instances(self) -> list[OwnedInstance]:

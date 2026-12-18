@@ -13,5 +13,6 @@ def build_adapter(settings: RuntimeSettings) -> ProviderAdapter:
         return AutoDLWebAdapter(
             token=settings.autodl_token,
             base_url=settings.autodl_base_url,
+            direct_connect=settings.direct_connect,
         )
     return MockAutoDLAdapter()

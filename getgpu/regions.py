@@ -52,3 +52,30 @@ def match_region_priority(
             if f_l in label.lower() and any(s.lower() == sign_l for s in signs):
                 return idx
     return None
+
+
+def resolve_region_signs(
+    filters: list[str],
+    known_signs: list[str] | None = None,
+) -> list[str]:
+    """Expand Chinese/English region filters into concrete AutoDL region_sign codes."""
+    cleaned = [f.strip() for f in filters if f.strip()]
+    if not cleaned:
+        return []
+    pool = list(known_signs or DEFAULT_REGION_SIGNS)
+    for sign in DEFAULT_REGION_SIGNS:
+        if sign not in pool:
+            pool.append(sign)
+
+    matched: list[str] = []
+    for raw_f in cleaned:
+        f_l = raw_f.lower().replace(" ", "")
+        hit_any = False
+        for sign in pool:
+            if match_region_priority(sign, "", [raw_f]) is not None:
+                if sign not in matched:
+                    matched.append(sign)
+                hit_any = True
+        if not hit_any and raw_f not in matched:
+            matched.append(raw_f)
+    return matched
